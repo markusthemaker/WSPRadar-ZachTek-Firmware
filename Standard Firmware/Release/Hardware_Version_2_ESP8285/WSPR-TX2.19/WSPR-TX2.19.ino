@@ -1,5 +1,28 @@
 
 
+/*
+ * WSPRadar Fork Modification Notice (GNU GPL v3.0 Section 5(a))
+ * ---------------------------------------------------------------------------
+ * Based on upstream ZachTek WSPR-TX Firmware 2:19 by Harry Zachrisson (SM7PNV)
+ * (https://github.com/HarrydeBug/WSPR-transmitters), licensed under GPL-3.0.
+ * Original copyright and attribution to Harry Zachrisson (SM7PNV) remain intact.
+ *
+ * Modified 2026-11-29 by Markus (WSPRadar / https://www.wspradar.org):
+ *   - Added GPS-Alternating Split-Subband Hopping (Profile 1 & Profile 2:
+ *     Lower +20..+80 Hz / Upper +120..+180 Hz, >= 40 Hz guard band, 50/50 UTC
+ *     lane alternation; Profile 0 StockSafe: +10..+185 Hz full-subband revert).
+ *   - Added 4-minute UTC slot alignment (:00, :04, :08, ...) for 6-character
+ *     Type 2 + Type 3 pairs under No Schedule (TimeSlotCode == 16) in Profiles 1 & 2.
+ *   - Replaced broken upstream random(RandomSeed()) / random(-100, 100) calls
+ *     with an ESP8285 hardware-entropy Murmur3-finalized mixer (Wi-Fi stays asleep).
+ *   - Added read-only Serial API query [WSP] G returning:
+ *     {WSP} <profile> <lowMin> <lowMax> <highMin> <highMax>
+ *   - Embedded a contiguous PROGMEM boot/binary metadata marker
+ *     (WSPRADAR_META:FPN=<5-digit>;PROF=<0|1|2>;VER=<ver>) for model-locked flashing.
+ *   - Made Product_Model (default 1012, WSPR-TX Desktop) and WSPR_SPLIT_PROFILE
+ *     (default 1) overridable via compile-time flags (-DPRODUCT_MODEL, -DWSPR_SPLIT_PROFILE).
+ */
+
  /*
   Software for Zachtek WSPR Transmitter products
   For Arduino Pro Mini ATMega 328 8MHz, 3.3V boards or ATMega328P-AU chips
@@ -123,9 +146,51 @@ const uint8_t  SoftwareRevision = 19; //0 to 255
 // Product model. WSPR-TX Pico                            =1028
 // Product model. WSPR-TX XP Plus                         =1048
 
-const uint16_t Product_Model                             = 1048;
+#ifndef PRODUCT_MODEL
+#define PRODUCT_MODEL 1012
+#endif
+const uint16_t Product_Model                             = PRODUCT_MODEL; // WSPR-TX Desktop (1012; upstream default 1048)
+
+// --- WSPRadar Auto-Adapting GPS-Alternating Split-Subband Patch ---
+// 0 = StockSafe full-subband revert (+10..+185 Hz, true-random)
+// 1 = TX-1 (Unit A) GPS-Alternating Split-Subband | 2 = TX-2 (Unit B) GPS-Alternating Split-Subband
+#ifndef WSPR_SPLIT_PROFILE
+#define WSPR_SPLIT_PROFILE 1
+#endif
+#define WSPR_LOW_MIN_HZ     20
+#define WSPR_LOW_MAX_HZ     80
+#define WSPR_HIGH_MIN_HZ   120
+#define WSPR_HIGH_MAX_HZ   180
+#define WSPR_SAFE_MIN_HZ    10
+#define WSPR_SAFE_MAX_HZ   185
+#if (WSPR_SPLIT_PROFILE < 0) || (WSPR_SPLIT_PROFILE > 2)
+  #error "WSPR_SPLIT_PROFILE must be 0, 1, or 2"
+#endif
+
+#define WSPR_STR_HELPER(x) #x
+#define WSPR_STR(x) WSPR_STR_HELPER(x)
+#ifndef WSPR_FW_VERSION
+#define WSPR_FW_VERSION "2.19-wspradar.1"
+#endif
+#if PRODUCT_MODEL < 10
+  #define WSPR_FPN_STR "0000" WSPR_STR(PRODUCT_MODEL)
+#elif PRODUCT_MODEL < 100
+  #define WSPR_FPN_STR "000" WSPR_STR(PRODUCT_MODEL)
+#elif PRODUCT_MODEL < 1000
+  #define WSPR_FPN_STR "00" WSPR_STR(PRODUCT_MODEL)
+#elif PRODUCT_MODEL < 10000
+  #define WSPR_FPN_STR "0" WSPR_STR(PRODUCT_MODEL)
+#else
+  #define WSPR_FPN_STR WSPR_STR(PRODUCT_MODEL)
+#endif
+// Single contiguous flash literal for browser flasher FPN/profile/version lock
+static const char WSPRADAR_BOOT_META[] PROGMEM =
+  "{MIN} WSPRADAR_META:FPN=" WSPR_FPN_STR ";PROF=" WSPR_STR(WSPR_SPLIT_PROFILE) ";VER=" WSPR_FW_VERSION;
+
+void ApplySplitSubbandOffset(void);
 
 #include <ESP8266WiFi.h>
+#include <esp8266_peri.h>
 #include <EEPROM.h>
 #include <SoftwareSerial.h>
 #include <NMEAGPS.h> //NeoGps by SlashDevin"
@@ -626,7 +691,9 @@ void setup()
 
   //Blink StatusLED to indicate Reboot
   LEDBlink(16);
-  random(RandomSeed());
+  Serial.print(F("{MIN} GPS-Alt Split-Subband Profile "));
+  Serial.println(WSPR_SPLIT_PROFILE);
+  Serial.println(FPSTR(WSPRADAR_BOOT_META));
   PowerSaveOFF();
   DetectSi5351I2CAddress();
   GPSSetConstellation(GadgetData.WSPRData.GPSConstellations); 
@@ -1349,6 +1416,35 @@ void DecodeSerialCMD(const char * InputCMD) {
 
       exit;
     }//Factory
+
+    //WSPRadar Split-Subband Profile Query (read-only) [WSP] G
+    if (InputCMD[1] == 'W') {
+      if ((InputCMD[2] == 'S') && (InputCMD[3] == 'P')) {
+        if ((strlen(InputCMD) >= 7) && (InputCMD[5] == ' ') && (InputCMD[6] == 'G')) {
+          Serial.print(F("{WSP} "));
+          Serial.print(WSPR_SPLIT_PROFILE);
+#if WSPR_SPLIT_PROFILE == 1 || WSPR_SPLIT_PROFILE == 2
+          Serial.print(' ');
+          Serial.print(WSPR_LOW_MIN_HZ);
+          Serial.print(' ');
+          Serial.print(WSPR_LOW_MAX_HZ);
+          Serial.print(' ');
+          Serial.print(WSPR_HIGH_MIN_HZ);
+          Serial.print(' ');
+          Serial.println(WSPR_HIGH_MAX_HZ);
+#else
+          Serial.print(' ');
+          Serial.print(WSPR_SAFE_MIN_HZ);
+          Serial.print(' ');
+          Serial.print(WSPR_SAFE_MAX_HZ);
+          Serial.print(' ');
+          Serial.print(WSPR_SAFE_MIN_HZ);
+          Serial.print(' ');
+          Serial.println(WSPR_SAFE_MAX_HZ);
+#endif
+        }
+      }
+    }//WSPRadar
   }
 }
 
@@ -1480,7 +1576,6 @@ void DoWSPR ()
     {
       CurrentBand = 0;
       NextFreq(); //Cycle to next enabled band to transmit on
-      freq = freq + (100ULL * random (-100, 100)); //modify TX frequency with a random value beween -100 and +100 Hz
       si5351aOutputOff(SI_CLK0_CONTROL);
       SendAPIUpdate (UMesCurrentMode);
 
@@ -1515,6 +1610,7 @@ void DoWSPR ()
                   GadgetData.WSPRData.TXPowerdBm = pwr1;
                 }
 
+                ApplySplitSubbandOffset(); // Pick GPS-alternating split-subband channel
                 if (SendWSPRMessage (WSPRMessageTypeToUse) != 0) //Send a WSPR Type 1 or Type 2 message for 1 minute and 50 seconds
                 {
                   // there was a serial command that interrupted the WSPR Block so go and handle it
@@ -1552,7 +1648,6 @@ void DoWSPR ()
                 }
                 GPSWakeUp();
                 NextFreq();// get the frequency for the next HAM band that we will transmit on
-                freq = freq + (100ULL * random (-100, 100)); //modify the TX frequency with a random value beween -100 and +100 Hz to avoid possible lengthy colisions with other users on the band
                 smartdelay(3000);
               }
             }
@@ -2142,6 +2237,33 @@ unsigned long RandomSeed(void) {
     crc = ~crc;
   }
   return crc;
+}
+
+// Pick a true-random channel in the GPS-alternated subband half (Wi-Fi stays asleep)
+void ApplySplitSubbandOffset(void) {
+  static uint32_t seq = 0;
+  seq += 0x9E3779B9UL;
+  long minHz = WSPR_SAFE_MIN_HZ, maxHz = WSPR_SAFE_MAX_HZ; // Profile 0: StockSafe full-subband revert
+#if WSPR_SPLIT_PROFILE == 1 || WSPR_SPLIT_PROFILE == 2
+  bool twoSlot = (GadgetData.WSPRData.LocationPrecision == 6);
+  uint16_t totalMin = (uint16_t)GPSH * 60U + (uint16_t)GPSM;
+  bool flip = twoSlot ? (((totalMin / 4U) & 1U) != 0) : (((totalMin / 2U) & 1U) != 0);
+  bool useUpper = ((WSPR_SPLIT_PROFILE == 2) ^ flip);
+  minHz = useUpper ? WSPR_HIGH_MIN_HZ : WSPR_LOW_MIN_HZ;
+  maxHz = useUpper ? WSPR_HIGH_MAX_HZ : WSPR_LOW_MAX_HZ;
+#endif
+  uint32_t e = RANDOM_REG32 ^ ESP.getChipId() ^ ESP.getCycleCount() ^ seq
+             ^ (uint32_t)fix.latitudeL() ^ (uint32_t)fix.longitudeL() ^ ((uint32_t)GPSM << 8);
+  e ^= e >> 16; e *= 0x85EBCA6BUL;
+  e ^= e >> 13; e *= 0xC2B2AE35UL;
+  e ^= e >> 16;
+  long subHz = minHz + (long)(e % (uint32_t)(maxHz - minHz + 1));
+  int32_t deltaHz = (int32_t)(subHz - 100L);
+  if (deltaHz >= 0) freq = freq + ((uint64_t)deltaHz * 100ULL);
+  else              freq = freq - ((uint64_t)(-deltaHz) * 100ULL);
+  Serial.print(F("{MIN} Subband hop: +"));
+  Serial.print(subHz);
+  Serial.println(F(" Hz"));
 }
 
 //Returns true if the user has not enabled any bands for TX
@@ -3317,7 +3439,11 @@ boolean CorrectTimeslot ()
     }
     else if (GadgetData.WSPRData.TimeSlotCode == 16) //No scheduling
     {
+#if WSPR_SPLIT_PROFILE == 1 || WSPR_SPLIT_PROFILE == 2
+      CorrectSlot = (GadgetData.WSPRData.LocationPrecision == 6) ? ((TestMinute % 4) == 0) : true;
+#else
       CorrectSlot = true;
+#endif
     }
     else if (GadgetData.WSPRData.TimeSlotCode == 15) //Band coordinated scheduling
     {

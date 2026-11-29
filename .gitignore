@@ -1,0 +1,6 @@
+# Compiled firmware outputs and temporary Arduino build directories
+build/
+*.elf
+*.map
+*.bin.signed
+*.bin.legacy_sig
