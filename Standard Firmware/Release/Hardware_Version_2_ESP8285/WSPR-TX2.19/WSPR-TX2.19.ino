@@ -21,6 +21,24 @@
  *     (WSPRADAR_META:FPN=<5-digit>;PROF=<0|1|2>;VER=<ver>) for model-locked flashing.
  *   - Made Product_Model (default 1012, WSPR-TX Desktop) and WSPR_SPLIT_PROFILE
  *     (default 1) overridable via compile-time flags (-DPRODUCT_MODEL, -DWSPR_SPLIT_PROFILE).
+ *
+ * Modified 2026-12-05 by Markus (WSPRadar / https://www.wspradar.org) [v2.19-wspradar.2]:
+ *   - Upgraded Profile 1 & Profile 2 lane alternation to a stateless continuous
+ *     GPS-UTC randomized A-B-B-A rule (wspradar_lane_swap) across 2-min (OTS 16),
+ *     10-min (OTS 0..4), and 20-min (OTS 5..14) schedules with +/-29 s jitter
+ *     snapping and per-frame evaluation for Type 2 + Type 3 pairs (LocationPrecision 6).
+ *   - Scoped 4-minute UTC slot alignment (minute % 4 == 0) strictly to continuous
+ *     Type 2 + Type 3 (TimeSlotCode == 16 && LocationPrecision == 6 && TXPause == 0).
+ *   - Bumped embedded WSPRADAR_META version to 2.19-wspradar.2.
+ *
+ * Modified 2026-12-05 by Markus (WSPRadar / https://www.wspradar.org) [v2.19-wspradar.3]:
+ *   - Hardened DoWSPR() 2-minute cycle start timing across all profiles: moved
+ *     LEDBlink(2)/smartdelay(100) inside GPSS < 57 (with watchdog yield() during
+ *     the tight pre-start poll), allowed GPSS == 0 or 1 with a per-minute latch
+ *     (lastTxMinute) to prevent double-fire, gated TX on valid UTC time/date plus
+ *     cached Desktop/Manual locator when 3D location briefly dips, and shortened
+ *     post-TX flush smartdelay on model 1012 from 3000 ms to 1000 ms.
+ *   - Bumped embedded WSPRADAR_META version to 2.19-wspradar.3.
  */
 
  /*
@@ -170,7 +188,7 @@ const uint16_t Product_Model                             = PRODUCT_MODEL; // WSP
 #define WSPR_STR_HELPER(x) #x
 #define WSPR_STR(x) WSPR_STR_HELPER(x)
 #ifndef WSPR_FW_VERSION
-#define WSPR_FW_VERSION "2.19-wspradar.1"
+#define WSPR_FW_VERSION "2.19-wspradar.3"
 #endif
 #if PRODUCT_MODEL < 10
   #define WSPR_FPN_STR "0000" WSPR_STR(PRODUCT_MODEL)
@@ -187,7 +205,7 @@ const uint16_t Product_Model                             = PRODUCT_MODEL; // WSP
 static const char WSPRADAR_BOOT_META[] PROGMEM =
   "{MIN} WSPRADAR_META:FPN=" WSPR_FPN_STR ";PROF=" WSPR_STR(WSPR_SPLIT_PROFILE) ";VER=" WSPR_FW_VERSION;
 
-void ApplySplitSubbandOffset(void);
+void ApplySplitSubbandOffset(uint64_t baseFreq, uint32_t frameOffsetMin);
 
 #include <ESP8266WiFi.h>
 #include <esp8266_peri.h>
@@ -1579,6 +1597,9 @@ void DoWSPR ()
       si5351aOutputOff(SI_CLK0_CONTROL);
       SendAPIUpdate (UMesCurrentMode);
 
+      static bool hasInitialGPSLocation = false;
+      static int8_t lastTxMinute = -1;
+
       //LOOP HERE FOREVER OR UNTIL INTERRUPTED BY A SERIAL COMMAND
       while (!Serial.available()) { //Do until incoming serial command
         while (gps.available( GPSSerial )) { //If GPS data is available - process it
@@ -1588,18 +1609,32 @@ void DoWSPR ()
           if (Serial.available()) {// If serialdata was received on control port then handle command
             return;
           }
-          if (fix.valid.location && fix.valid.time)
+          if (fix.valid.location) {
+            if (GadgetData.WSPRData.LocatorOption == GPS) { //If GPS should update the Maidenhead locator
+              calcLocator (fix.latitude(), fix.longitude());
+            }
+            hasInitialGPSLocation = true;
+          }
+          const bool timeReady = fix.valid.time && fix.valid.date;
+          const bool needsLiveLocation = (GadgetData.WSPRData.PowerOption == Altitude)
+                                      || (GadgetData.WSPRData.TimeSlotCode == 17);
+          const bool locationReady = fix.valid.location
+                                  || (!needsLiveLocation
+                                      && ((GadgetData.WSPRData.LocatorOption == Manual)
+                                          || ((Product_Model == 1012) && hasInitialGPSLocation)));
+          if (timeReady && locationReady)
           {
             GPSH = fix.dateTime.hours;
             GPSM = fix.dateTime.minutes;
             GPSS = fix.dateTime.seconds;
-            if (GadgetData.WSPRData.LocatorOption == GPS) { //If GPS should update the Maidenhead locator
-              calcLocator (fix.latitude(), fix.longitude());
+            if (GPSS >= 2) {
+              lastTxMinute = -1;
             }
-            if ( (GPSS == 00) && (CorrectTimeslot ()) )//If second is zero at even minute then start WSPR transmission. The function CorrectTimeSlot can hold of transmision depending on several user settings. The GadgetData.WSPRData.TimeSlotCode value will influense the behaviour
+            if ( ((GPSS == 0) || (GPSS == 1)) && ((int8_t)GPSM != lastTxMinute) && (CorrectTimeslot ()) )//If second is 0 or 1 at even minute then start WSPR transmission. The function CorrectTimeSlot can hold of transmision depending on several user settings. The GadgetData.WSPRData.TimeSlotCode value will influense the behaviour
             {
               if ( (PCConnected) || (Product_Model != 1028) || ((Product_Model == 1028) && OutsideGeoFence ()))//On the WSPR-TX Pico make sure were are outside the territory of UK, Yemen and North Korea before the transmitter is started but allow tranmissions inside the Geo-Fence if a PC is connected so UK users can make test tranmissions on the ground before relase of Picos
               {
+                lastTxMinute = (int8_t)GPSM;
                 GPSGoToSleep();//Put GPS to sleep to save power
                 // -------------------- Altitude coding to Power ------------------------------------
                 if (GadgetData.WSPRData.PowerOption == Altitude)// If Power field should be used for Altitude coding
@@ -1610,7 +1645,8 @@ void DoWSPR ()
                   GadgetData.WSPRData.TXPowerdBm = pwr1;
                 }
 
-                ApplySplitSubbandOffset(); // Pick GPS-alternating split-subband channel
+                const uint64_t bandBaseFreq = freq;
+                ApplySplitSubbandOffset(bandBaseFreq, 0UL); // Pick GPS-alternating split-subband channel for Frame 1
                 if (SendWSPRMessage (WSPRMessageTypeToUse) != 0) //Send a WSPR Type 1 or Type 2 message for 1 minute and 50 seconds
                 {
                   // there was a serial command that interrupted the WSPR Block so go and handle it
@@ -1623,6 +1659,7 @@ void DoWSPR ()
                   {
                     GadgetData.WSPRData.TXPowerdBm = pwr2;
                   }
+                  ApplySplitSubbandOffset(bandBaseFreq, 2UL); // Pick GPS-alternating split-subband channel for Frame 2 (T+2 min)
                   if (SendWSPRMessage (3) != 0) //Send a WSPR Type 3 message for 1 minute and 50 seconds
                   {
                     // there was a serial command that interrupted the WSPR Block so go and handle it
@@ -1648,7 +1685,7 @@ void DoWSPR ()
                 }
                 GPSWakeUp();
                 NextFreq();// get the frequency for the next HAM band that we will transmit on
-                smartdelay(3000);
+                smartdelay((Product_Model == 1012) ? 1000UL : 3000UL);
               }
             }
             else //We have GPS fix but it is not top of even minute so dubble-blink to indicate waiting for top of minute
@@ -1659,9 +1696,13 @@ void DoWSPR ()
                 SendAPIUpdate(UMesGPSLock);//Send Locked status
                 SendAPIUpdate(UMesLocator);//Send position
                 SendSatData(); //Send Satellite postion and SNR information to the PC GUI
+                LEDBlink(2);
+                smartdelay(100);
               }
-              LEDBlink(2);
-              smartdelay(100);
+              else
+              {
+                yield();
+              }
             }
           }
           else
@@ -1672,6 +1713,7 @@ void DoWSPR ()
             smartdelay(400);
           }
         } //GPS serial data loop
+        yield(); //Feed ESP8285 watchdog and prevent premature LoopGPSNoReceiveCount GPSReset during pre-start poll
         LoopGPSNoReceiveCount++;
         if (LoopGPSNoReceiveCount > 600000) //GPS have not sent anything for a long time, GPS is possible in sleep mode or has not started up correctly. This can happen if a brown-out/reboot happens while the GPS was sleeping
         {
@@ -2239,28 +2281,90 @@ unsigned long RandomSeed(void) {
   return crc;
 }
 
+#if WSPR_SPLIT_PROFILE == 1 || WSPR_SPLIT_PROFILE == 2
+static uint32_t wspradar_days_from_civil(int32_t y, uint32_t m, uint32_t d) {
+  y -= (m <= 2) ? 1 : 0;
+  const uint32_t era = (uint32_t)(y / 400);
+  const uint32_t yoe = (uint32_t)y - era * 400UL;
+  const uint32_t doy = (153UL * (m + (m > 2 ? (uint32_t)-3 : 9UL)) + 2UL) / 5UL + d - 1UL;
+  const uint32_t doe = yoe * 365UL + yoe / 4UL - yoe / 100UL + doy;
+  return era * 146097UL + doe - 719468UL;
+}
+
+static uint32_t wspradar_fmix32(uint32_t x) {
+  x ^= x >> 16;
+  x *= 0x7FEB352DUL;
+  x ^= x >> 15;
+  x *= 0x846CA68BUL;
+  x ^= x >> 16;
+  return x;
+}
+
+// Call right before EACH 2-minute WSPR frame (both Frame 1 Type 2 and Frame 2 Type 3).
+// extraMinutes is 0 for Frame 1 and 2 for Frame 2 (GPS is not re-read between frames).
+static bool wspradar_lane_swap(int32_t fullYear, uint8_t month, uint8_t day,
+                               uint8_t hour, uint8_t minute, uint8_t second,
+                               uint8_t ots, uint32_t extraMinutes) {
+  if (fullYear < 2000 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false; // safe fallback if GPS date not yet valid
+  }
+  uint32_t epochMin = wspradar_days_from_civil(fullYear, month, day) * 1440UL
+                    + (uint32_t)hour * 60UL + (uint32_t)minute;
+  if (second >= 30) {
+    epochMin += 1UL; // snap pre-start jitter (e.g. :59:59 -> next even minute)
+  }
+  epochMin &= ~1UL;         // snap to 2-minute WSPR slot boundary
+  epochMin += extraMinutes; // 0 for Frame 1, +2 min for Frame 2 (Type 3)
+
+  uint32_t cadence = 2UL;
+  uint32_t offset = 0UL;
+  if (ots <= 4) {
+    cadence = 10UL;
+    offset = (uint32_t)ots * 2UL;
+  } else if (ots >= 5 && ots <= 14) {
+    cadence = 20UL;
+    offset = (uint32_t)(ots - 5) * 2UL;
+  }
+
+  const uint32_t adj = (epochMin >= offset) ? (epochMin - offset) : 0UL;
+  const uint32_t k = adj / cadence;
+  const uint32_t frameBit = ((adj % cadence) / 2UL) & 1UL;
+  const uint32_t swapBit = (k & 1UL) ^ ((k >> 1) & 1UL)
+                         ^ (wspradar_fmix32(k >> 2) & 1UL) ^ frameBit;
+  return swapBit != 0UL;
+}
+#endif
+
 // Pick a true-random channel in the GPS-alternated subband half (Wi-Fi stays asleep)
-void ApplySplitSubbandOffset(void) {
+void ApplySplitSubbandOffset(uint64_t baseFreq, uint32_t frameOffsetMin) {
   static uint32_t seq = 0;
   seq += 0x9E3779B9UL;
   long minHz = WSPR_SAFE_MIN_HZ, maxHz = WSPR_SAFE_MAX_HZ; // Profile 0: StockSafe full-subband revert
 #if WSPR_SPLIT_PROFILE == 1 || WSPR_SPLIT_PROFILE == 2
-  bool twoSlot = (GadgetData.WSPRData.LocationPrecision == 6);
-  uint16_t totalMin = (uint16_t)GPSH * 60U + (uint16_t)GPSM;
-  bool flip = twoSlot ? (((totalMin / 4U) & 1U) != 0) : (((totalMin / 2U) & 1U) != 0);
-  bool useUpper = ((WSPR_SPLIT_PROFILE == 2) ^ flip);
+  const int32_t fullYear = fix.valid.date ? (int32_t)fix.dateTime.full_year() : 0;
+  const bool swap = wspradar_lane_swap(
+    fullYear,
+    fix.dateTime.month,
+    fix.dateTime.date,
+    fix.dateTime.hours,
+    fix.dateTime.minutes,
+    fix.dateTime.seconds,
+    GadgetData.WSPRData.TimeSlotCode,
+    frameOffsetMin
+  );
+  const bool useUpper = ((WSPR_SPLIT_PROFILE == 2) != swap);
   minHz = useUpper ? WSPR_HIGH_MIN_HZ : WSPR_LOW_MIN_HZ;
   maxHz = useUpper ? WSPR_HIGH_MAX_HZ : WSPR_LOW_MAX_HZ;
 #endif
   uint32_t e = RANDOM_REG32 ^ ESP.getChipId() ^ ESP.getCycleCount() ^ seq
-             ^ (uint32_t)fix.latitudeL() ^ (uint32_t)fix.longitudeL() ^ ((uint32_t)GPSM << 8);
+             ^ (uint32_t)fix.latitudeL() ^ (uint32_t)fix.longitudeL() ^ (((uint32_t)GPSM + frameOffsetMin) << 8);
   e ^= e >> 16; e *= 0x85EBCA6BUL;
   e ^= e >> 13; e *= 0xC2B2AE35UL;
   e ^= e >> 16;
   long subHz = minHz + (long)(e % (uint32_t)(maxHz - minHz + 1));
   int32_t deltaHz = (int32_t)(subHz - 100L);
-  if (deltaHz >= 0) freq = freq + ((uint64_t)deltaHz * 100ULL);
-  else              freq = freq - ((uint64_t)(-deltaHz) * 100ULL);
+  if (deltaHz >= 0) freq = baseFreq + ((uint64_t)deltaHz * 100ULL);
+  else              freq = baseFreq - ((uint64_t)(-deltaHz) * 100ULL);
   Serial.print(F("{MIN} Subband hop: +"));
   Serial.print(subHz);
   Serial.println(F(" Hz"));
@@ -3440,7 +3544,9 @@ boolean CorrectTimeslot ()
     else if (GadgetData.WSPRData.TimeSlotCode == 16) //No scheduling
     {
 #if WSPR_SPLIT_PROFILE == 1 || WSPR_SPLIT_PROFILE == 2
-      CorrectSlot = (GadgetData.WSPRData.LocationPrecision == 6) ? ((TestMinute % 4) == 0) : true;
+      CorrectSlot = ((GadgetData.WSPRData.LocationPrecision == 6) && (GadgetData.TXPause == 0))
+                  ? ((TestMinute % 4) == 0)
+                  : true;
 #else
       CorrectSlot = true;
 #endif

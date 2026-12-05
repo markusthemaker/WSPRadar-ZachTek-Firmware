@@ -2,9 +2,9 @@
 .SYNOPSIS
     Reproducibly builds and verifies the three ESP8285 (1 MB, EEPROM @ 0xFB000)
     WSPRadar firmware binaries for ZachTek model 01012 (WSPR-TX Desktop):
-      - zachtek_01012_profile1_v2.19-wspradar.1.bin   (WSPR_SPLIT_PROFILE=1 — Unit A)
-      - zachtek_01012_profile2_v2.19-wspradar.1.bin   (WSPR_SPLIT_PROFILE=2 — Unit B)
-      - zachtek_01012_stocksafe_v2.19-wspradar.1.bin  (WSPR_SPLIT_PROFILE=0 — StockSafe 2:19 revert)
+      - zachtek_01012_profile1_v2.19-wspradar.3.bin   (WSPR_SPLIT_PROFILE=1 — Unit A)
+      - zachtek_01012_profile2_v2.19-wspradar.3.bin   (WSPR_SPLIT_PROFILE=2 — Unit B)
+      - zachtek_01012_stocksafe_v2.19-wspradar.3.bin  (WSPR_SPLIT_PROFILE=0 — StockSafe 2:19 revert)
 
 .DESCRIPTION
     Requires arduino-cli with:
@@ -15,7 +15,7 @@
 param(
     [string]$OutputDir = "",
     [int]$ProductModel = 1012,
-    [string]$Version = "2.19-wspradar.1"
+    [string]$Version = "2.19-wspradar.3"
 )
 
 Set-StrictMode -Version Latest
@@ -83,12 +83,17 @@ foreach ($t in $targets) {
     $size = $bytes.Length
     $magic = $bytes[0]
     $flashMode = $bytes[2]
+    $flashSizeFreq = $bytes[3]
+    $flashSizeCode = ($flashSizeFreq -shr 4) -band 0x0F
 
     if ($magic -ne 0xE9) {
         throw "$($t.Name): Invalid ESP magic byte 0x$($magic.ToString('X2')) (expected 0xE9)"
     }
     if ($flashMode -ne 0x03) {
         throw "$($t.Name): Unexpected flash mode byte 0x$($flashMode.ToString('X2')) (expected 0x03 DOUT for ESP8285)"
+    }
+    if ($flashSizeCode -ne 0x02) {
+        throw "$($t.Name): Unexpected flash size nibble 0x$($flashSizeCode.ToString('X1')) in byte 3 (0x$($flashSizeFreq.ToString('X2')); expected 0x2 = 1 MB)"
     }
     if ($size -gt $eepromOffset) {
         throw "$($t.Name): Binary size $size exceeds EEPROM boundary 0xFB000 ($eepromOffset bytes)!"
@@ -108,9 +113,26 @@ foreach ($t in $targets) {
     $headroom = $eepromOffset - $size
 
     Write-Host ("OK  {0}" -f $t.Name) -ForegroundColor Green
-    Write-Host ("    Size: {0} bytes (0x{0:X5}, headroom {1} B) | Magic 0x{2:X2} | DOUT 0x{3:X2}" -f $size, $headroom, $magic, $flashMode)
+    Write-Host ("    Size: {0} bytes (0x{0:X5}, headroom {1} B) | Magic 0x{2:X2} | DOUT 0x{3:X2} | 1MB hdr 0x{4:X2}" -f $size, $headroom, $magic, $flashMode, $flashSizeFreq)
     Write-Host ("    Meta: {0} (hits: {1}, distinct: {2})" -f $distinct[0], $matches.Count, $distinct.Count)
     Write-Host ("    SHA-256: {0}" -f $hash)
 
     Remove-Item -Recurse -Force $stageDir
 }
+
+# Cross-binary determinism check: Profile 1 and Profile 2 must match in size and differ only at profile-specific bytes
+$p1Path = Join-Path $OutputDir "zachtek_${fpnStr}_profile1_v${Version}.bin"
+$p2Path = Join-Path $OutputDir "zachtek_${fpnStr}_profile2_v${Version}.bin"
+$p1Bytes = [System.IO.File]::ReadAllBytes($p1Path)
+$p2Bytes = [System.IO.File]::ReadAllBytes($p2Path)
+if ($p1Bytes.Length -ne $p2Bytes.Length) {
+    throw "Profile 1 ($($p1Bytes.Length) B) and Profile 2 ($($p2Bytes.Length) B) binary lengths differ!"
+}
+$diffCount = 0
+for ($i = 0; $i -lt $p1Bytes.Length; $i++) {
+    if ($p1Bytes[$i] -ne $p2Bytes[$i]) { $diffCount++ }
+}
+if ($diffCount -eq 0) {
+    throw "Profile 1 and Profile 2 binaries are unexpectedly identical!"
+}
+Write-Host ("`nOK  Profile 1 vs Profile 2 determinism check: identical length ({0} B), {1} differing bytes." -f $p1Bytes.Length, $diffCount) -ForegroundColor Green
