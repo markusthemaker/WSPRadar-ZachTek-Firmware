@@ -20,7 +20,7 @@
 | **Transmit Schedules** | `2 min` continuous, `10 min`, or `20 min` only | Adds **GPS-locked `4 min` UTC slots** (`:00, :04, …` and `:02, :06, …` — 50% duty cycle, 15 cycles/hr) **on top of** `2 min` continuous, `10 min`, and `20 min`, with automatic pause-drift protection |
 | **Random Frequency Hopping** | Calls `random(RandomSeed())` instead of `randomSeed()`, leaving PRNG unseeded (deterministic repeats) and allowing ~`3.4 Hz` upper-edge tone spillover | **True hardware RNG** (`RANDOM_REG32` + Murmur3 mixer, Wi-Fi stays asleep) and clean band-edge protection (`+10..+185 Hz` on single-TX `StockSafe`) |
 | **2-Minute GPS Start Reliability** | Occasional skipped `:00` slots due to 300 ms status blink right before top of minute | **Hardened pre-`:00` GPS poll** + `:00`/`:01` start window with anti-double-fire latch and resilient stationary GPS lock |
-| **Flashing & Configuration** | Legacy Windows `.exe` (no ESP8285 flashing, no 4-min slot support, and inconsistent serial flushing that often required toggling fields back and forth to verify settings landed) or full Arduino IDE setup | **Zero-install browser configurator & flasher:** systematically reads, writes, commits, and **read-back verifies every parameter** in one pass, plus 1 MB flash backup/restore and 1-click `StockSafe` revert |
+| **Flashing & Configuration** | Windows-only `.exe` (no ESP8285 flashing; event-driven serial updates without automatic read-back—requiring a Close/Open reconnect or re-toggling controls to confirm settings persisted in EEPROM) | **Cross-platform browser configurator & flasher:** paced batch write + EEPROM commit with **automatic full read-back verification of every parameter**, mandatory 1 MB backup, and 1-click `StockSafe` revert |
 
 ---
 
@@ -44,7 +44,7 @@ flowchart LR
 3. **Configure & Operate:** Switch to the **WSPR Beacon** tab, choose your callsign, band, and schedule (`2 min`, **`4 min`**, `10 min`, or `20 min`), and click **Save to Device (EEPROM)**.
 
 > [!IMPORTANT]
-> **Configuring 4-minute slots requires the WSPRadar Browser Configurator** (or raw Serial API `[OTS] S 18` / `19`). ZachTek's legacy Windows `WSPR_TX_Config.exe` only knows stock slot codes `0–17` and will overwrite a 4-minute schedule if you click Save in the Windows app.
+> **Configuring 4-minute slots requires the WSPRadar Browser Configurator** (or raw Serial API `[OTS] S 18` / `19`). ZachTek's stock Windows `WSPR_TX_Config.exe` only knows stock slot codes `0–17` and will overwrite a 4-minute schedule if you click Save in the Windows app.
 
 ---
 
@@ -62,7 +62,7 @@ git diff master..wspradar-zachtek-firmware -- "Standard Firmware/Release/Hardwar
 | **WSPRadar custom firmware C++ source** | [`Standard Firmware/Release/Hardware_Version_2_ESP8285/WSPR-TX2.19/WSPR-TX2.19.ino`](Standard%20Firmware/Release/Hardware_Version_2_ESP8285/WSPR-TX2.19/WSPR-TX2.19.ino) |
 | **Reproducible build & binary verifier** | [`scripts/build_01012.ps1`](scripts/build_01012.ps1) |
 | **Hardware schematics & Serial API PDFs** | [`Documentation/`](Documentation/) |
-| **Upstream ZachTek legacy tools & archives** | Preserved untouched on the `master` branch and upstream at [`HarrydeBug/WSPR-transmitters`](https://github.com/HarrydeBug/WSPR-transmitters) / [www.zachtek.com](https://www.zachtek.com) |
+| **Upstream ZachTek PC software & archives** | Preserved untouched on the `master` branch and upstream at [`HarrydeBug/WSPR-transmitters`](https://github.com/HarrydeBug/WSPR-transmitters) / [www.zachtek.com](https://www.zachtek.com) |
 
 ---
 
