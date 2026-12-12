@@ -2,9 +2,9 @@
 .SYNOPSIS
     Reproducibly builds and verifies the three ESP8285 (1 MB, EEPROM @ 0xFB000)
     WSPRadar firmware binaries for ZachTek model 01012 (WSPR-TX Desktop):
-      - zachtek_01012_profile1_v2.19-wspradar.3.bin   (WSPR_SPLIT_PROFILE=1 — Unit A)
-      - zachtek_01012_profile2_v2.19-wspradar.3.bin   (WSPR_SPLIT_PROFILE=2 — Unit B)
-      - zachtek_01012_stocksafe_v2.19-wspradar.3.bin  (WSPR_SPLIT_PROFILE=0 — StockSafe 2:19 revert)
+      - zachtek_01012_profile1_v2.19-wspradar.4.bin   (WSPR_SPLIT_PROFILE=1 — Unit A)
+      - zachtek_01012_profile2_v2.19-wspradar.4.bin   (WSPR_SPLIT_PROFILE=2 — Unit B)
+      - zachtek_01012_stocksafe_v2.19-wspradar.4.bin  (WSPR_SPLIT_PROFILE=0 — StockSafe 2:19 revert)
 
 .DESCRIPTION
     Requires arduino-cli with:
@@ -15,7 +15,7 @@
 param(
     [string]$OutputDir = "",
     [int]$ProductModel = 1012,
-    [string]$Version = "2.19-wspradar.3"
+    [string]$Version = "2.19-wspradar.4"
 )
 
 Set-StrictMode -Version Latest

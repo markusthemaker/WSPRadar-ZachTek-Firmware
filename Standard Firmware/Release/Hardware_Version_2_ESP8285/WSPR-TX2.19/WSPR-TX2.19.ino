@@ -39,6 +39,17 @@
  *     cached Desktop/Manual locator when 3D location briefly dips, and shortened
  *     post-TX flush smartdelay on model 1012 from 3000 ms to 1000 ms.
  *   - Bumped embedded WSPRADAR_META version to 2.19-wspradar.3.
+ *
+ * Modified 2026-12-08 by Markus (WSPRadar / https://www.wspradar.org) [v2.19-wspradar.4]:
+ *   - Added 4-minute GPS-locked time slots across all profiles: OTS 18 (:00, :04,
+ *     :08, ...) and OTS 19 (:02, :06, :10, ...), with matching cadence=4 A-B-B-A
+ *     lane alternation in wspradar_lane_swap().
+ *   - Bypassed post-TX TXPause wait in DoWSPR() when OTS is 18 or 19 so stale
+ *     EEPROM pause values (e.g., ZachTek default 480 s) cannot skip 4-min slots.
+ *   - Added read-only Serial API query [WSM] G returning:
+ *     {WSM} WSPRADAR_META:FPN=<5-digit>;PROF=<0|1|2>;VER=<ver>
+ *     for reliable mid-run firmware/capability detection.
+ *   - Bumped embedded WSPRADAR_META version to 2.19-wspradar.4.
  */
 
  /*
@@ -188,7 +199,7 @@ const uint16_t Product_Model                             = PRODUCT_MODEL; // WSP
 #define WSPR_STR_HELPER(x) #x
 #define WSPR_STR(x) WSPR_STR_HELPER(x)
 #ifndef WSPR_FW_VERSION
-#define WSPR_FW_VERSION "2.19-wspradar.3"
+#define WSPR_FW_VERSION "2.19-wspradar.4"
 #endif
 #if PRODUCT_MODEL < 10
   #define WSPR_FPN_STR "0000" WSPR_STR(PRODUCT_MODEL)
@@ -201,9 +212,9 @@ const uint16_t Product_Model                             = PRODUCT_MODEL; // WSP
 #else
   #define WSPR_FPN_STR WSPR_STR(PRODUCT_MODEL)
 #endif
-// Single contiguous flash literal for browser flasher FPN/profile/version lock
-static const char WSPRADAR_BOOT_META[] PROGMEM =
-  "{MIN} WSPRADAR_META:FPN=" WSPR_FPN_STR ";PROF=" WSPR_STR(WSPR_SPLIT_PROFILE) ";VER=" WSPR_FW_VERSION;
+// Single contiguous flash literal for browser flasher FPN/profile/version lock and [WSM] G
+static const char WSPRADAR_META[] PROGMEM =
+  "WSPRADAR_META:FPN=" WSPR_FPN_STR ";PROF=" WSPR_STR(WSPR_SPLIT_PROFILE) ";VER=" WSPR_FW_VERSION;
 
 void ApplySplitSubbandOffset(uint64_t baseFreq, uint32_t frameOffsetMin);
 
@@ -285,6 +296,7 @@ struct S_WSPRData
   //if the TimeslotCode is 15 a special band coordinated schedule is used.
   //If the TimeslotCode is 16 then no schedule is used, e.g transmission can occur at any time
   //If the TimeslotCode is 17 then transmisson will only occur if GPS derived Maidenhead position has been updated since last transmission. E.g it becomes a tracker that only transmits position updates.
+  //If the TimeslotCode is 18 or 19 a WSPRadar 4-minute schedule is used (18=TX on min 00,04,08..; 19=TX on min 02,06,10..).
   E_GPSConstellations GPSConstellations;
 };
 
@@ -711,7 +723,8 @@ void setup()
   LEDBlink(16);
   Serial.print(F("{MIN} GPS-Alt Split-Subband Profile "));
   Serial.println(WSPR_SPLIT_PROFILE);
-  Serial.println(FPSTR(WSPRADAR_BOOT_META));
+  Serial.print(F("{MIN} "));
+  Serial.println(FPSTR(WSPRADAR_META));
   PowerSaveOFF();
   DetectSi5351I2CAddress();
   GPSSetConstellation(GadgetData.WSPRData.GPSConstellations); 
@@ -1462,6 +1475,13 @@ void DecodeSerialCMD(const char * InputCMD) {
 #endif
         }
       }
+      //WSPRadar Metadata/Version Query (read-only) [WSM] G
+      if ((InputCMD[2] == 'S') && (InputCMD[3] == 'M')) {
+        if ((strlen(InputCMD) >= 7) && (InputCMD[5] == ' ') && (InputCMD[6] == 'G')) {
+          Serial.print(F("{WSM} "));
+          Serial.println(FPSTR(WSPRADAR_META));
+        }
+      }
     }//WSPRadar
   }
 }
@@ -1669,17 +1689,20 @@ void DoWSPR ()
                 StorePosition ();//Save the current position;
                 if (LastFreq ())  //If all bands have been transmitted on then pause for user defined time and after that start over on the first band again
                 {
-                  if ((GadgetData.TXPause > 60) && ((Product_Model == 1017) || (Product_Model == 1028))  && (!PCConnected)) //If the PC is not connected and the TXdelay is longer than a 60 sec then put the MCU to sleep to save current during this long pause (Mini and Pico models only)
+                  if ((GadgetData.WSPRData.TimeSlotCode != 18) && (GadgetData.WSPRData.TimeSlotCode != 19)) //4-min GPS slots enforce zero pause so stale EEPROM TXPause cannot skip slots
                   {
-                    delay (600); //Let the serial port send data from its buffer before we go to sleep
-                    //Si5351PowerOff ();                             //Turn off the PLL to save power (Mini Only)
-                    //MCUGoToSleep (GadgetData.TXPause - 10);        //Set MCU in sleep mode until there is 10 seconds left of delay
-                    PowerSaveOFF();                                //We are back from sleep - turn on GPS and PLL again
-                    smartdelay(2000); // let the smartdelay routine read a few GPS lines so we can get the new GPS time after our sleep
-                  }
-                  else
-                  { //Regular pause if we did not go to sleep then do a regular pause and send updates to the GUI for the duration
-                    smartdelay(GadgetData.TXPause * 1000UL); //Pause for the time set by the user
+                    if ((GadgetData.TXPause > 60) && ((Product_Model == 1017) || (Product_Model == 1028))  && (!PCConnected)) //If the PC is not connected and the TXdelay is longer than a 60 sec then put the MCU to sleep to save current during this long pause (Mini and Pico models only)
+                    {
+                      delay (600); //Let the serial port send data from its buffer before we go to sleep
+                      //Si5351PowerOff ();                             //Turn off the PLL to save power (Mini Only)
+                      //MCUGoToSleep (GadgetData.TXPause - 10);        //Set MCU in sleep mode until there is 10 seconds left of delay
+                      PowerSaveOFF();                                //We are back from sleep - turn on GPS and PLL again
+                      smartdelay(2000); // let the smartdelay routine read a few GPS lines so we can get the new GPS time after our sleep
+                    }
+                    else
+                    { //Regular pause if we did not go to sleep then do a regular pause and send updates to the GUI for the duration
+                      smartdelay(GadgetData.TXPause * 1000UL); //Pause for the time set by the user
+                    }
                   }
                   SendAPIUpdate(UMesWSPRBandCycleComplete);//Inform PC that we have transmitted on the last enabled WSPR band and will start over
                 }
@@ -2324,6 +2347,9 @@ static bool wspradar_lane_swap(int32_t fullYear, uint8_t month, uint8_t day,
   } else if (ots >= 5 && ots <= 14) {
     cadence = 20UL;
     offset = (uint32_t)(ots - 5) * 2UL;
+  } else if (ots == 18 || ots == 19) {
+    cadence = 4UL;
+    offset = (uint32_t)(ots - 18) * 2UL;
   }
 
   const uint32_t adj = (epochMin >= offset) ? (epochMin - offset) : 0UL;
@@ -3586,6 +3612,10 @@ boolean CorrectTimeslot ()
           break;
       }//switch
     }//else if
+    else if ((GadgetData.WSPRData.TimeSlotCode == 18) || (GadgetData.WSPRData.TimeSlotCode == 19)) //WSPRadar 4-minute schedule (18=:00,:04,.. 19=:02,:06,..)
+    {
+      CorrectSlot = ((TestMinute % 4) == ((GadgetData.WSPRData.TimeSlotCode - 18) * 2));
+    }
     else if (GadgetData.WSPRData.TimeSlotCode < 15) //Schedule is on the minute set on Timeslotcode * 2  E.g if Timeslotcode is 3 then minute 06,16,26,36,46 and 56 is used for transmissions.
     {
       if (GadgetData.WSPRData.TimeSlotCode < 5)

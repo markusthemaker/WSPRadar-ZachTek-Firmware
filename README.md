@@ -30,16 +30,17 @@ Designed for **simultaneous dual-TX WSPR antenna benchmarking** with zero self-c
 
 | Binary (`01012` Desktop) | Profile | Active Hopping Lanes (offset from subband start) | Intended Role |
 | :--- | :---: | :--- | :--- |
-| `zachtek_01012_profile1_v2.19-wspradar.3.bin` | `1` | Lower **`+20..+80 Hz`** ↔ Upper **`+120..+180 Hz`** | Unit A (Reference / Antenna A) |
-| `zachtek_01012_profile2_v2.19-wspradar.3.bin` | `2` | Upper **`+120..+180 Hz`** ↔ Lower **`+20..+80 Hz`** | Unit B (AUT / Antenna B) |
-| `zachtek_01012_stocksafe_v2.19-wspradar.3.bin` | `0` | Single full lane **`+10..+185 Hz`** | **StockSafe 2:19** single-TX full-subband revert |
+| `zachtek_01012_profile1_v2.19-wspradar.4.bin` | `1` | Lower **`+20..+80 Hz`** ↔ Upper **`+120..+180 Hz`** | Unit A (Reference / Antenna A) |
+| `zachtek_01012_profile2_v2.19-wspradar.4.bin` | `2` | Upper **`+120..+180 Hz`** ↔ Lower **`+20..+80 Hz`** | Unit B (AUT / Antenna B) |
+| `zachtek_01012_stocksafe_v2.19-wspradar.4.bin` | `0` | Single full lane **`+10..+185 Hz`** | **StockSafe 2:19** single-TX full-subband revert |
 
 - **Disjoint lanes with `≥ 40 Hz` forced guard band:** Profiles 1 and 2 divide the 200 Hz WSPR subband into two 61 Hz lanes (`+20..+80 Hz` and `+120..+180 Hz`), guaranteeing `40–160 Hz` separation on every simultaneous cycle, skipping the crowded `+100 Hz` default pileup, and avoiding both extreme band edges (`0..+19 Hz` and `+181..+200 Hz`, eliminating upstream's ~`3.4 Hz` upper-edge tone spillover when tone 0 lands near `+199 Hz`).
-- **Stateless GPS-UTC randomized `A-B-B-A` lane alternation (`v2.19-wspradar.2`):** Both units compute a continuous UTC epoch minute (no daily/hourly wrap, ±29 s pre-start jitter snapping) and evaluate a stateless randomized `A-B-B-A` swap bit (`wspradar_lane_swap`) adapted to the active ZachTek time-slot cadence:
-  - **2-minute continuous (`OTS = 16`), 10-minute (`OTS = 0–4`), and 20-minute (`OTS = 5–14`) schedules** all achieve exact 50/50 subband symmetry without phase-locking or stalling across schedules.
-  - **Per-frame evaluation for 6-character Type 2 + Type 3 (`OLP = 6`):** The lane and frequency picker runs right before **each** 2-minute frame (Frame 1 Type 2 at `T` and Frame 2 Type 3 at `T+2 min`), so Frame 1 and Frame 2 automatically take opposite lanes on 2-min, 10-min, and 20-min schedules while Profile 1 (`swap ? Upper : Lower`) and Profile 2 (`swap ? Lower : Upper`) stay 100% orthogonal.
-- **4-minute UTC slot alignment for continuous Type 2 + Type 3:** When running continuous 4-minute Type 2 + Type 3 (`TimeSlotCode = 16`, `LocationPrecision = 6`, and `TXPause = 0`), Profiles 1 and 2 wait for `(minute % 4) == 0` (`:00, :04, :08, …`) before starting Frame 1 so two independently booted transmitters synchronize within ≤ 2 minutes and always transmit Type 2 together and Type 3 together. Scheduled slots (`OTS = 0–14`), 4-character mode (`OLP = 4`), and `TXPause > 0` behavior are unchanged.
-- **About `zachtek_01012_stocksafe_v2.19-wspradar.3.bin` (`StockSafe 2:19`, Profile 0):** Rather than raw upstream `2:19` (which defaults to model `1048`, leaves the PRNG unseeded, can spill past `+200 Hz`, and lacks `[WSP] G`), `StockSafe` reverts to single-lane full-subband hopping (`+10..+185 Hz`) while retaining the fixed hardware RNG, band-edge protection, GPS/2-minute cycle timing hardening, model `1012` default, embedded `WSPRADAR_META` FPN lock, and `[WSP] G` telemetry.
+- **Stateless GPS-UTC randomized `A-B-B-A` lane alternation (`v2.19-wspradar.2+`):** Both units compute a continuous UTC epoch minute (no daily/hourly wrap, ±29 s pre-start jitter snapping) and evaluate a stateless randomized `A-B-B-A` swap bit (`wspradar_lane_swap`) adapted to the active ZachTek time-slot cadence:
+  - **2-minute continuous (`OTS = 16`), 4-minute (`OTS = 18` / `19`), 10-minute (`OTS = 0–4`), and 20-minute (`OTS = 5–14`) schedules** all achieve exact 50/50 subband symmetry without phase-locking or stalling across schedules.
+  - **Per-frame evaluation for 6-character Type 2 + Type 3 (`OLP = 6`):** The lane and frequency picker runs right before **each** 2-minute frame (Frame 1 Type 2 at `T` and Frame 2 Type 3 at `T+2 min`), so Frame 1 and Frame 2 automatically take opposite lanes on 2-min, 4-min, 10-min, and 20-min schedules while Profile 1 (`swap ? Upper : Lower`) and Profile 2 (`swap ? Lower : Upper`) stay 100% orthogonal.
+- **GPS-locked 4-minute time slots (`v2.19-wspradar.4`, All Profiles):** Adds both mathematically possible 4-minute even-UTC schedules—**`OTS = 18`** (`:00, :04, :08, …, :56`) and **`OTS = 19`** (`:02, :06, :10, …, :58`)—across all three profiles (`15` slots/hour, `50%` duty cycle with `OLP = 4`, continuous `100%` Type 2 + Type 3 with `OLP = 6`), with matching `cadence = 4` `A-B-B-A` lane alternation and an automatic post-TX `TXPause` bypass so stale EEPROM pauses (such as ZachTek's `480 s` default) cannot skip 4-minute slots. For simultaneous dual-TX benchmarks, use the **same** starting slot (`OTS 18` on both units, or `OTS 19` on both units).
+- **4-minute UTC slot alignment for continuous Type 2 + Type 3 (`OTS = 16`):** When running continuous 4-minute Type 2 + Type 3 under `No Schedule` (`TimeSlotCode = 16`, `LocationPrecision = 6`, and `TXPause = 0`), Profiles 1 and 2 wait for `(minute % 4) == 0` (`:00, :04, :08, …`) before starting Frame 1 so two independently booted transmitters synchronize within ≤ 2 minutes and always transmit Type 2 together and Type 3 together. Scheduled slots (`OTS = 0–14`), 4-character mode (`OLP = 4`), and `TXPause > 0` behavior are unchanged.
+- **About `zachtek_01012_stocksafe_v2.19-wspradar.4.bin` (`StockSafe 2:19`, Profile 0):** Rather than raw upstream `2:19` (which defaults to model `1048`, leaves the PRNG unseeded, can spill past `+200 Hz`, and lacks `[WSP] G` / `[WSM] G` / `OTS 18–19`), `StockSafe` reverts to single-lane full-subband hopping (`+10..+185 Hz`) while retaining the fixed hardware RNG, band-edge protection, GPS/2-minute cycle timing hardening, 4-minute slot support, model `1012` default, embedded `WSPRADAR_META` FPN lock, and `[WSP] G` / `[WSM] G` telemetry.
 
 ### 2. GPS / 2-Minute-Cycle Timing Hardening (`v2.19-wspradar.3`, All Profiles)
 
@@ -60,34 +61,38 @@ Fixes intermittent skipped 2-minute slots observed on continuous cycles (`OTS = 
   - live GPS coordinates (`fix.latitudeL()`, `fix.longitudeL()`) and UTC minute (`GPSM << 8`).
 - Wi-Fi remains untouched and asleep during operation.
 
-### 4. Read-Only `[WSP] G` Serial API Query & `{MIN}` Telemetry
+### 4. Read-Only `[WSP] G` / `[WSM] G` Serial API Queries & `{MIN}` Telemetry
 
-To let the WSPRadar browser configurator detect the running firmware profile and lane bounds even on mid-run serial connects (after boot messages have already passed), this fork adds a strictly read-only Serial API command on the unused `W` command namespace:
+To let the WSPRadar browser configurator detect the running firmware profile, lane bounds, and exact custom version even on mid-run serial connects (after boot messages have already passed), this fork adds two strictly read-only Serial API commands on the unused `W` command namespace:
 
 | Command | Firmware Variant | Exact Reply |
 | :--- | :--- | :--- |
-| `[WSP] G` | Profile 1 (`zachtek_01012_profile1_v2.19-wspradar.3.bin`) | `{WSP} 1 20 80 120 180` |
-| `[WSP] G` | Profile 2 (`zachtek_01012_profile2_v2.19-wspradar.3.bin`) | `{WSP} 2 20 80 120 180` |
-| `[WSP] G` | StockSafe (`zachtek_01012_stocksafe_v2.19-wspradar.3.bin`) | `{WSP} 0 10 185 10 185` |
-| `[WSP] G` | Unmodified upstream `2:19` | *(no reply — unrecognized command)* |
+| `[WSP] G` | Profile 1 (`zachtek_01012_profile1_v2.19-wspradar.4.bin`) | `{WSP} 1 20 80 120 180` |
+| `[WSP] G` | Profile 2 (`zachtek_01012_profile2_v2.19-wspradar.4.bin`) | `{WSP} 2 20 80 120 180` |
+| `[WSP] G` | StockSafe (`zachtek_01012_stocksafe_v2.19-wspradar.4.bin`) | `{WSP} 0 10 185 10 185` |
+| `[WSM] G` | Any `v2.19-wspradar.4+` profile | `{WSM} WSPRADAR_META:FPN=01012;PROF=<0\|1\|2>;VER=2.19-wspradar.4` |
+| `[WSP] G` / `[WSM] G` | Unmodified upstream `2:19` | *(no reply — unrecognized command)* |
 
-Format: `{WSP} <profile> <lowMinHz> <lowMaxHz> <highMinHz> <highMaxHz>`.  
-It performs no writes and has zero effect on RF output, GPS state, or EEPROM.
+Format:
+- `{WSP} <profile> <lowMinHz> <lowMaxHz> <highMinHz> <highMaxHz>`
+- `{WSM} WSPRADAR_META:FPN=<5-digit>;PROF=<0|1|2>;VER=<ver>` (used by the browser configurator to gate `v2.19-wspradar.4+` features such as the 4-minute `OTS 18–19` schedules safely away from upstream `2:19` and older `.1`–`.3` builds)
+
+Both perform no writes and have zero effect on RF output, GPS state, or EEPROM.
 
 In addition, the firmware logs:
-- At boot: `{MIN} GPS-Alt Split-Subband Profile <0|1|2>` and `{MIN} WSPRADAR_META:FPN=01012;PROF=<0|1|2>;VER=2.19-wspradar.3`
+- At boot: `{MIN} GPS-Alt Split-Subband Profile <0|1|2>` and `{MIN} WSPRADAR_META:FPN=01012;PROF=<0|1|2>;VER=2.19-wspradar.4`
 - Before each 2-minute WSPR frame: `{MIN} Subband hop: +<subHz> Hz`
 
 ### 5. Embedded Binary FPN Lock (`WSPRADAR_META`) & Model Overrides (`Product_Model = 1012`)
 
 - Upstream `WSPR-TX2.19.ino` defaults to `Product_Model = 1048` (WSPR-TX XP Plus).
 - This fork defaults to `PRODUCT_MODEL = 1012` (**WSPR-TX Desktop**) and wraps both `PRODUCT_MODEL` and `WSPR_SPLIT_PROFILE` in `#ifndef` guards so all binaries build reproducibly from one source file via compiler flags (while Arduino IDE users can still edit the defaults directly).
-- Every compiled binary embeds **one contiguous `PROGMEM` ASCII marker** (`WSPRADAR_META:FPN=01012;PROF=<0|1|2>;VER=2.19-wspradar.3`), allowing the WSPRadar browser flasher to verify the compiled hardware model directly from the `.bin` bytes—even on local file uploads—and hard-block FPN mismatches regardless of filename.
+- Every compiled binary embeds **one contiguous `PROGMEM` ASCII marker** (`WSPRADAR_META:FPN=01012;PROF=<0|1|2>;VER=2.19-wspradar.4`), allowing the WSPRadar browser flasher to verify the compiled hardware model directly from the `.bin` bytes—even on local file uploads—and hard-block FPN mismatches regardless of filename.
 
-### 6. Recommended Settings for Synchronized Dual-TX Benchmarks (`v2.19-wspradar.3`)
+### 6. Recommended Settings for Synchronized Dual-TX Benchmarks (`v2.19-wspradar.4`)
 
 - Enable **one band at a time** (stateless GPS-locked multiband synchronization is planned for a future release).
-- Set **`Pause = 0 s`** (`[OTP] S 00000`) with matching schedule across both units: **`No Schedule`** (`[OTS] S 16`, 2-min continuous or 4-min continuous Type 2 + Type 3), a **10-minute schedule** (`OTS 00–04`), or a **20-minute schedule** (`OTS 05–14`). All three cadences alternate lanes 50/50 cleanly via the randomized `A-B-B-A` rule.
+- Set **`Pause = 0 s`** (`[OTP] S 00000`) with matching schedule across both units: **`No Schedule`** (`[OTS] S 16`, 2-min continuous or 4-min continuous Type 2 + Type 3), a **4-minute schedule** (`OTS 18` for `:00, :04, :08, …` or `OTS 19` for `:02, :06, :10, …` — 50% duty cycle with `OLP = 4`, 100% continuous with `OLP = 6`), a **10-minute schedule** (`OTS 00–04`), or a **20-minute schedule** (`OTS 05–14`). All four cadences alternate lanes 50/50 cleanly via the randomized `A-B-B-A` rule.
 - Match `LocationPrecision` across both transmitters (`4` for Type 1 or pre-registered Type 2 without grid; `6` for 4-minute Type 2 + Type 3 QTH registration).
 
 ---
@@ -121,7 +126,7 @@ arduino-cli lib install NeoGPS@4.2.9
 
 ### Build All Three `01012` Release Binaries
 
-Run the included verification script (outputs `zachtek_01012_profile1_v2.19-wspradar.3.bin`, `zachtek_01012_profile2_v2.19-wspradar.3.bin`, and `zachtek_01012_stocksafe_v2.19-wspradar.3.bin` under `build/01012/`, verifying header bytes, 1 MB flash header, EEPROM headroom, embedded `WSPRADAR_META` marker, and Profile 1 vs. Profile 2 determinism, and printing SHA-256 digests):
+Run the included verification script (outputs `zachtek_01012_profile1_v2.19-wspradar.4.bin`, `zachtek_01012_profile2_v2.19-wspradar.4.bin`, and `zachtek_01012_stocksafe_v2.19-wspradar.4.bin` under `build/01012/`, verifying header bytes, 1 MB flash header, EEPROM headroom, embedded `WSPRADAR_META` marker, and Profile 1 vs. Profile 2 determinism, and printing SHA-256 digests):
 
 ```powershell
 .\scripts\build_01012.ps1
